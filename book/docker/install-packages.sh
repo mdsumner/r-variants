@@ -5,7 +5,7 @@ set -euo pipefail
 
 ALTARR_REF="${ALTARR_REF:-exp/r-hook}"
 ZARO_REF="${ZARO_REF:-main}"
-MORI_REF="${MORI_REF:-5ee2015bf3a3de4e187ed887d703a41dabeac610}"
+MORI_REF="${MORI_REF:-cc7e4d5c98d7767ba3b3740617d615d8efb51901}"
 WITH_ICECHUNK="${WITH_ICECHUNK:-true}"
 
 # a ref is a branch, a tag or a commit (the workflow passes commits, so that
@@ -18,11 +18,11 @@ fetch_ref() {
 }
 fetch_ref hypertidy/altarr "$ALTARR_REF" /tmp/altarr
 fetch_ref hypertidy/zaro "$ZARO_REF" /tmp/zaro
-# mori (shared memory ALTREP), pinned, with the two subset methods the
+# mori (shared memory ALTREP), pinned, with the Extract_array_subset method the
 # shared-memory chapter adds; one copy per build so no object file built
 # against one R's headers is reused for the other
 fetch_ref r-lib/mori "$MORI_REF" /tmp/mori
-git -C /tmp/mori apply /opt/r-variants/mori/mori-subset-methods.diff
+git -C /tmp/mori apply /opt/r-variants/mori/mori-array-subset.diff
 cp -r /tmp/mori /tmp/mori-baseline
 cp -r /tmp/mori /tmp/mori-variant
 

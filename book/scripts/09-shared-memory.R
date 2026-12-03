@@ -10,12 +10,14 @@
 # 09-shared-memory-consumer.R three times in fresh processes:
 #
 #   plain    an ordinary copy of the same values
-#   mori     mori as released: Elt and Get_region methods only
-#   methods  mori with Extract_subset (x[i]) and, where this R has it,
-#            Extract_array_subset (x[i, j, ...]) added; see book/mori/
+#   mori     mori as released (it has Extract_subset, so x[i] is already
+#            fast; x[i, j] goes through R's element loop)
+#   methods  mori with Extract_array_subset added, where this R has the
+#            method; see book/mori/
 #
-# The added methods are switched off by environment variable for the
-# `mori` run, so the build is the same and only the methods differ.
+# The added method is switched off by environment variable for the
+# `mori` run, so the build is the same and only the method differs. On
+# stock R the method is not compiled, so `mori` and `methods` are the same.
 # Needs mori built from book/mori/ (install-packages.sh does this).
 here <- function() {
   f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
@@ -57,7 +59,7 @@ for (obj in c("plain", "mori", "methods")) {
   env <- c(paste0("SHM_OBJECT=", obj), paste0("SHM_NAMES=", names_file),
            paste0("SHM_OUT=", out))
   if (obj != "methods")
-    env <- c(env, "MORI_NO_EXTRACT_SUBSET=1", "MORI_NO_EXTRACT_ARRAY_SUBSET=1")
+    env <- c(env, "MORI_NO_EXTRACT_ARRAY_SUBSET=1")
   status <- system2(rscript, shQuote(consumer), env = env)
   if (!identical(as.integer(status), 0L)) {
     stop_producer()

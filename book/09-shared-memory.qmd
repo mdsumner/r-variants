@@ -16,8 +16,7 @@ shm_table <- function(res) {
   cols <- list(
     "Ordinary matrix" = pick("patched", "plain"),
     "mori, stock R" = pick("stock", "mori"),
-    "mori + Extract_subset, stock R" = pick("stock", "methods"),
-    "mori + both methods, patched R" = pick("patched", "methods"))
+    "mori + Extract_array_subset, patched R" = pick("patched", "methods"))
   out <- data.frame(Read = cases, check.names = FALSE, stringsAsFactors = FALSE)
   for (n in names(cols)) out[[n]] <- ms(cols[[n]])
   same <- vapply(cases, function(k) all(res$same[res$case == k]), logical(1))
@@ -48,7 +47,10 @@ call on an ordinary vector, while whole-vector functions such as `sum()`
 ran at the same speed on both. In a parallel workload, `m[, j]` on a
 shared 400 MB matrix took about 5 ms per column against about 1.9 ms on
 a forked worker's ordinary memory. The report guessed the cause, and the
-maintainer confirmed the matrix half of it as a gap in base R.
+maintainer confirmed the matrix half of it as a gap in base R. mori has
+since fixed the vector half itself
+([r-lib/mori#62](https://github.com/r-lib/mori/pull/62)), which is exactly
+the split this chapter is about.
 
 It is a useful example for this book because it has nothing to do with
 latency, chunking, or remote storage. It isolates the mechanism.
@@ -72,7 +74,7 @@ What a class can do about it today depends on the form of the call:
 
 - **`x[i]`**: R offers the whole index vector to the class's
   `Extract_subset` method first (R 3.5 and later). A class with a data
-  pointer can answer with a direct copy.
+  pointer can answer with a direct copy, and mori now does.
 - **`x[i, j]` and `x[i, j, k]`**: no method is offered anything. The
   class cannot avoid the element loop, whatever it implements.
 
@@ -82,21 +84,18 @@ fills.
 ## The experiment
 
 To see what the method would mean for a class like mori, the book adds
-two methods to mori (as of commit `5ee2015`; the patch is
-[`book/mori/mori-subset-methods.diff`](https://github.com/mdsumner/r-variants/tree/main/book/mori),
-about 170 lines of C). This is a demonstration for this book, not a
+`Extract_array_subset(x, subs, dim, call)` to mori (as of commit
+`cc7e4d5`, which already has mori's own `Extract_subset`; the patch is
+[`book/mori/mori-array-subset.diff`](https://github.com/mdsumner/r-variants/tree/main/book/mori),
+about 120 lines of C). This is a demonstration for this book, not a
 change proposed to mori.
 
-- `Extract_subset(x, indx, call)` for `x[i]`: copies straight from the
-  shared pages, one `memcpy` per run of consecutive indices, `NA` for
-  `NA` or out-of-range indices. It works on any R since 3.5.
-- `Extract_array_subset(x, subs, dim, call)` for `x[i, j, ...]`, compiled
-  only when R's `Altrep.h` defines `R_ALTREP_HAS_EXTRACT_ARRAY_SUBSET`,
-  so the same source builds on stock and patched R. R has already
-  normalized every subscript and checked bounds; the method walks the
-  output column by column, and when the first subscript is one
-  consecutive range (`x[, j]`, `x[a:b, j]`, `a[, , k]`) each output
-  column is a single `memcpy`:
+The method is compiled only when R's `Altrep.h` defines
+`R_ALTREP_HAS_EXTRACT_ARRAY_SUBSET`, so the same source builds on stock
+and patched R. R has already normalized every subscript and checked
+bounds; the method walks the output column by column, and when the first
+subscript is one consecutive range (`x[, j]`, `x[a:b, j]`, `a[, , k]`)
+each output column is a single `memcpy`:
 
 ```c
 if (contig)   /* first subscript is p0[0], p0[0] + 1, ... */
@@ -106,9 +105,10 @@ if (contig)   /* first subscript is p0[0], p0[0] + 1, ... */
 A producer process shares a 500,000 x 40 double matrix (160 MB) and a
 200 x 200 x 100 array, and a fresh consumer process maps them and times
 each read. The consumer runs three times per build of R: with an
-ordinary copy of the values, with mori as released (the added methods
+ordinary copy of the values, with mori as released (the added method
 switched off by environment variable, so the build is identical), and
-with the added methods.
+with the added method. On stock R the method is not compiled, so the
+last two are the same.
 
 ```{r}
 #| echo: true
@@ -129,15 +129,15 @@ out-of-range subscripts.
 
 **The matrix gap is not only about remote data.** For a class whose
 values sit in memory, R's element loop costs a constant factor (about
-twice for a whole column, more for small blocks and slices), and on stock
-R nothing the class implements can remove it for `x[, j]`. With the method, `x[, j]`, row blocks and array slices
-come back at the speed of an ordinary matrix, or faster where a slice
+twice for a whole column, more for small blocks and slices), and on
+stock R nothing the class implements can remove it for `x[, j]`. With
+the method, `x[, j]`, row blocks and array slices come back at the speed of an ordinary matrix, or faster where a slice
 is one `memcpy`.
 
-**The vector case is already solvable, and that is the precedent.**
-`Extract_subset` brings `x[idx]` close to the speed of an ordinary
-vector on stock R, with no change to R. `Extract_array_subset` is the same contract for the
-other two subsetting loops.
+**The vector case is already solved, and that is the precedent.**
+mori's own `Extract_subset` makes `x[idx]` as fast as on an ordinary
+vector on stock R, with no change to R. `Extract_array_subset` is the
+same contract for the other two subsetting loops.
 
 **One method serves both kinds of class.** The obvious question for
 R Core is why R does not simply use `DATAPTR_OR_NULL()` in the
@@ -146,11 +146,5 @@ separate change, and it would fix mori without any package code. It does
 nothing for classes that have no pointer: chunked, remote, compressed or
 computed arrays, which are the rest of this book and where the cost is
 round trips rather than nanoseconds. The method covers both, and a
-pointer-backed class can implement it in well under a hundred lines.
+pointer-backed class can implement it in about a hundred lines of C.
 
-**It does not fix everything.** On some machines a random gather
-(`x[ridx]`) stays slower from the shared pages than from private memory
-even with `Extract_subset`, when both sides are a plain loop over a
-pointer: about twice as slow in one Linux container we tried, about the
-same on GitHub's runners. That is the memory system, not R, and neither
-method is meant to address it.
