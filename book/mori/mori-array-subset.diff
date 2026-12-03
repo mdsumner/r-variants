@@ -1,19 +1,19 @@
 diff --git a/src/altrep.c b/src/altrep.c
-index fca5aa4..1244a50 100644
+index a49c304..10d5bc7 100644
 --- a/src/altrep.c
 +++ b/src/altrep.c
-@@ -2397,6 +2397,170 @@ static SEXP mori_string_Unserialize(SEXP class_info, SEXP state) {
+@@ -2391,6 +2391,125 @@ static SEXP mori_string_Unserialize(SEXP class_info, SEXP state) {
    Rf_error("mori: invalid serialized state for a shared string vector");
  }
  
 +
-+// Subsetting straight off the pages -------------------------------------------
++// Array subsetting straight off the pages -------------------------------------------
 +
-+/* R's default x[i] (ExtractSubset) and x[i, j] (MatrixSubset/ArraySubset)
-+   loops read an ALTREP vector one element at a time through *_ELT, which
-+   costs an Elt dispatch per element even once the view has materialized.
-+   These methods read the view's data pointer (shared pages, or data2 once
-+   materialized) and copy contiguous runs with memcpy. */
++/* x[i, j, ...]: R's MatrixSubset/ArraySubset loops read an ALTREP vector
++   one element at a time through *_ELT, and (unlike x[i], which reaches
++   mori_vec_Extract_subset) offer no hook in released R. With the proposed
++   Extract_array_subset method, read the view's data pointer (shared pages,
++   or data2 once materialized) and copy contiguous runs with memcpy. */
 +
 +static inline const char *mori_vec_base(SEXP x, R_xlen_t *len) {
 +  SEXP d2 = R_altrep_data2(x);
@@ -51,51 +51,6 @@ index fca5aa4..1244a50 100644
 +
 +/* x[indx]: indx is INTSXP or REALSXP of 1-based positions; NA, zero-free
 +   but possibly out of range (which gives NA), as ExtractSubset expects. */
-+static SEXP mori_vec_Extract_subset(SEXP x, SEXP indx, SEXP call) {
-+  int itype = TYPEOF(indx);
-+  if (itype != INTSXP && itype != REALSXP) return NULL;
-+  const int type = TYPEOF(x);
-+  const size_t esz = mori_sizeof_elt(type);
-+  R_xlen_t nx;
-+  const char *src = mori_vec_base(x, &nx);
-+  if (src == NULL) return NULL;
-+  const R_xlen_t n = XLENGTH(indx);
-+  SEXP ans = PROTECT(Rf_allocVector(type, n));
-+  char *dst = (char *) mori_data_ptr(ans);
-+  const int *pi = itype == INTSXP ? INTEGER_RO(indx) : NULL;
-+  const double *pd = itype == REALSXP ? REAL_RO(indx) : NULL;
-+  R_xlen_t i = 0;
-+  while (i < n) {
-+    R_xlen_t ii;
-+    if (pi) {
-+      int v = pi[i];
-+      ii = (v != NA_INTEGER && v > 0) ? (R_xlen_t) v - 1 : -1;
-+    } else {
-+      double d = pd[i];
-+      ii = (R_FINITE(d) && d >= 1) ? (R_xlen_t) (d - 1) : -1;
-+    }
-+    if (ii < 0 || ii >= nx) {
-+      mori_fill_na(type, dst + (size_t) i * esz, 1);
-+      i++;
-+      continue;
-+    }
-+    /* extend a run of consecutive in-range positions */
-+    R_xlen_t run = 1;
-+    if (pi) {
-+      while (i + run < n && pi[i + run] == pi[i] + run &&
-+             ii + run < nx) run++;
-+    } else {
-+      while (i + run < n && pd[i + run] == pd[i] + (double) run &&
-+             ii + run < nx) run++;
-+    }
-+    memcpy(dst + (size_t) i * esz, src + (size_t) ii * esz,
-+           (size_t) run * esz);
-+    i += run;
-+  }
-+  UNPROTECT(1);
-+  return ans;
-+}
-+
 +#ifdef R_ALTREP_HAS_EXTRACT_ARRAY_SUBSET
 +/* x[i, j, ...]: subs holds one INTSXP per dimension, 1-based, in range
 +   or NA, already normalized by R. Copy column-major; when the first
@@ -173,12 +128,10 @@ index fca5aa4..1244a50 100644
  // ALTREP class registration ---------------------------------------------------
  
  typedef R_altrep_class_t (*mori_make_class_fn)(const char *, const char *,
-@@ -2412,6 +2576,13 @@ static R_altrep_class_t mori_register_vec_class(mori_make_class_fn make,
-   R_set_altrep_Length_method(cls, mori_vec_Length);
+@@ -2404,6 +2523,11 @@ static R_altrep_class_t mori_register_vec_class(mori_make_class_fn make,
    R_set_altvec_Dataptr_method(cls, mori_vec_Dataptr);
    R_set_altvec_Dataptr_or_null_method(cls, mori_vec_Dataptr_or_null);
-+  if (getenv("MORI_NO_EXTRACT_SUBSET") == NULL)
-+    R_set_altvec_Extract_subset_method(cls, mori_vec_Extract_subset);
+   R_set_altvec_Extract_subset_method(cls, mori_vec_Extract_subset);
 +#ifdef R_ALTREP_HAS_EXTRACT_ARRAY_SUBSET
 +  if (getenv("MORI_NO_EXTRACT_ARRAY_SUBSET") == NULL)
 +    R_set_altvec_Extract_array_subset_method(cls,
