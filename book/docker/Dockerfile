@@ -48,6 +48,7 @@ RUN /opt/R/variant/bin/Rscript -e ' \
                 requireNamespace("rmarkdown", quietly = TRUE))'
 
 COPY book/docker/install-packages.sh /opt/r-variants/install-packages.sh
+COPY book/mori/ /opt/r-variants/mori/
 RUN ALTARR_REF="${ALTARR_REF}" ZARO_REF="${ZARO_REF}" WITH_ICECHUNK="${WITH_ICECHUNK}" \
     bash /opt/r-variants/install-packages.sh
 

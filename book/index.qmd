@@ -33,6 +33,9 @@ The short version:
 - With the method, code that knows nothing about lazy arrays gets planned
   reads: `apply()`, loops, negative and logical and character subscripts
   (@sec-ordinary).
+- The gap is not only about remote data. An ALTREP matrix in local shared
+  memory pays for R's element loop too, and only the method lets the class
+  avoid it (@sec-shared).
 - The patch changes nothing for any existing class, and the package ABI
   does not move (@sec-patch).
 

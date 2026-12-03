@@ -1,0 +1,156 @@
+# When the values are already in memory {#sec-shared}
+
+```{r}
+#| include: false
+source("R/book.R")
+
+# one row per read, one column per object and build
+shm_table <- function(res) {
+  if (is.null(res) || !nrow(res)) return(invisible(NULL))
+  cases <- unique(res$case)
+  pick <- function(b, o) {
+    r <- res[res$build == b & res$object == o, , drop = FALSE]
+    r[match(cases, r$case), , drop = FALSE]
+  }
+  ms <- function(r) ifelse(is.na(r$ms), "", sprintf("%.2f", r$ms))
+  cols <- list(
+    "Ordinary matrix" = pick("patched", "plain"),
+    "mori, stock R" = pick("stock", "mori"),
+    "mori + Extract_subset, stock R" = pick("stock", "methods"),
+    "mori + both methods, patched R" = pick("patched", "methods"))
+  out <- data.frame(Read = cases, check.names = FALSE, stringsAsFactors = FALSE)
+  for (n in names(cols)) out[[n]] <- ms(cols[[n]])
+  same <- vapply(cases, function(k) all(res$same[res$case == k]), logical(1))
+  out[["Same values"]] <- ifelse(same, "yes", "NO")
+  knitr::kable(out, align = c("l", rep("r", ncol(out) - 1L)),
+               caption = paste("Milliseconds per call (median).", attr(res, "stamp")))
+}
+```
+
+Every other chapter in this book is about stores that are far away: a
+read costs a round trip, so R asking for a result one element at a time
+turns into one round trip per chunk. This chapter is about the opposite
+case. The values are already in local memory, there is a data pointer,
+and nothing is fetched. R's `x[i, j]` is still slow on it, for the same
+reason.
+
+## An example from the wild
+
+[mori](https://github.com/r-lib/mori) shares R objects between processes
+on one machine. `share(x)` writes the values once into POSIX shared memory
+(a Win32 file mapping on Windows); every other process maps the same
+physical pages and sees an ALTREP vector over them. There is no copy and
+no class: a shared matrix *is* a matrix.
+
+In [r-lib/mori issue 60](https://github.com/r-lib/mori/issues/60) a user
+measured `[` on a shared vector at 2 to 3 times the cost of the same
+call on an ordinary vector, while whole-vector functions such as `sum()`
+ran at the same speed on both. In a parallel workload, `m[, j]` on a
+shared 400 MB matrix took about 5 ms per column against about 1.9 ms on
+a forked worker's ordinary memory. The report guessed the cause, and the
+maintainer confirmed the matrix half of it as a gap in base R.
+
+It is a useful example for this book because it has nothing to do with
+latency, chunking, or remote storage. It isolates the mechanism.
+
+## Why `[` is slow and `sum()` is not
+
+`sum()` reaches an ALTREP vector through `DATAPTR_OR_NULL()` (and
+`ITERATE_BY_REGION`), and mori hands back a pointer to the shared pages,
+so `sum()` runs at full speed.
+
+`[` does not ask for a pointer. R's three subsetting loops,
+`ExtractSubset()` for `x[i]`, `MatrixSubset()` for `x[i, j]` and
+`ArraySubset()` for `x[i, j, k]`, read an ALTREP vector with
+`REAL_ELT(x, i)` and friends, which is one call to the class's `Elt`
+method per element. mori's `Elt` is a few instructions, but a function
+call through a method table per element is still two to three times a
+plain memory read. Materializing the vector does not change this,
+because the object is still ALTREP and still goes through `Elt`.
+
+What a class can do about it today depends on the form of the call:
+
+- **`x[i]`**: R offers the whole index vector to the class's
+  `Extract_subset` method first (R 3.5 and later). A class with a data
+  pointer can answer with a direct copy.
+- **`x[i, j]` and `x[i, j, k]`**: no method is offered anything. The
+  class cannot avoid the element loop, whatever it implements.
+
+That second point is the gap the proposed `Extract_array_subset` method
+fills.
+
+## The experiment
+
+To see what the method would mean for a class like mori, the book adds
+two methods to mori (as of commit `5ee2015`; the patch is
+[`book/mori/mori-subset-methods.diff`](https://github.com/mdsumner/r-variants/tree/main/book/mori),
+about 170 lines of C). This is a demonstration for this book, not a
+change proposed to mori.
+
+- `Extract_subset(x, indx, call)` for `x[i]`: copies straight from the
+  shared pages, one `memcpy` per run of consecutive indices, `NA` for
+  `NA` or out-of-range indices. It works on any R since 3.5.
+- `Extract_array_subset(x, subs, dim, call)` for `x[i, j, ...]`, compiled
+  only when R's `Altrep.h` defines `R_ALTREP_HAS_EXTRACT_ARRAY_SUBSET`,
+  so the same source builds on stock and patched R. R has already
+  normalized every subscript and checked bounds; the method walks the
+  output column by column, and when the first subscript is one
+  consecutive range (`x[, j]`, `x[a:b, j]`, `a[, , k]`) each output
+  column is a single `memcpy`:
+
+```c
+if (contig)   /* first subscript is p0[0], p0[0] + 1, ... */
+  memcpy(o, src + (size_t) (base + p0[0] - 1) * esz, (size_t) n0 * esz);
+```
+
+A producer process shares a 500,000 x 40 double matrix (160 MB) and a
+200 x 200 x 100 array, and a fresh consumer process maps them and times
+each read. The consumer runs three times per build of R: with an
+ordinary copy of the values, with mori as released (the added methods
+switched off by environment variable, so the build is identical), and
+with the added methods.
+
+```{r}
+#| echo: true
+#| eval: false
+#| file: scripts/09-shared-memory-consumer.R
+```
+
+```{r}
+res <- book_run("09-shared-memory.R")
+shm_table(res)
+```
+
+Every read returns `identical()` values in every configuration, and the
+consumer also checks `NA`, negative, logical, zero-length and
+out-of-range subscripts.
+
+## What it shows
+
+**The matrix gap is not only about remote data.** For a class whose
+values sit in memory, R's element loop costs a constant factor (about
+twice for a whole column, more for small blocks and slices), and on stock
+R nothing the class implements can remove it for `x[, j]`. With the method, `x[, j]`, row blocks and array slices
+come back at the speed of an ordinary matrix, or faster where a slice
+is one `memcpy`.
+
+**The vector case is already solvable, and that is the precedent.**
+`Extract_subset` brings `x[idx]` close to the speed of an ordinary
+vector on stock R, with no change to R. `Extract_array_subset` is the same contract for the
+other two subsetting loops.
+
+**One method serves both kinds of class.** The obvious question for
+R Core is why R does not simply use `DATAPTR_OR_NULL()` in the
+subsetting loops when a pointer is available. That would be a fine,
+separate change, and it would fix mori without any package code. It does
+nothing for classes that have no pointer: chunked, remote, compressed or
+computed arrays, which are the rest of this book and where the cost is
+round trips rather than nanoseconds. The method covers both, and a
+pointer-backed class can implement it in well under a hundred lines.
+
+**It does not fix everything.** On some machines a random gather
+(`x[ridx]`) stays slower from the shared pages than from private memory
+even with `Extract_subset`, when both sides are a plain loop over a
+pointer: about twice as slow in one Linux container we tried, about the
+same on GitHub's runners. That is the memory system, not R, and neither
+method is meant to address it.

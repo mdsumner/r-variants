@@ -90,9 +90,9 @@ On a laptop, a Nimbus instance or any machine with Docker, from the top
 of a clone:
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work/book \
+docker run --rm --shm-size=1g -v "$PWD:/work" -w /work/book \
   ghcr.io/mdsumner/r-variants:book bash run.sh            # live
-docker run --rm -v "$PWD:/work" -w /work/book \
+docker run --rm --shm-size=1g -v "$PWD:/work" -w /work/book \
   ghcr.io/mdsumner/r-variants:book bash run.sh offline    # no network
 ```
 

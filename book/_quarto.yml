@@ -17,6 +17,7 @@ book:
     - 05-sharded.qmd
     - 06-icechunk.qmd
     - 07-ordinary-code.qmd
+    - 09-shared-memory.qmd
     - 08-patch.qmd
   appendices:
     - rebuild.qmd
