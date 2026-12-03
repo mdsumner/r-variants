@@ -146,7 +146,7 @@ separate change, and it would fix mori without any package code. It does
 nothing for classes that have no pointer: chunked, remote, compressed or
 computed arrays, which are the rest of this book and where the cost is
 round trips rather than nanoseconds. The method covers both, and a
-pointer-backed class can implement it in a few dozen lines.
+pointer-backed class can implement it in well under a hundred lines.
 
 **It does not fix everything.** On some machines a random gather
 (`x[ridx]`) stays slower from the shared pages than from private memory
