@@ -5,6 +5,7 @@ set -euo pipefail
 
 ALTARR_REF="${ALTARR_REF:-exp/r-hook}"
 ZARO_REF="${ZARO_REF:-main}"
+MORI_REF="${MORI_REF:-5ee2015bf3a3de4e187ed887d703a41dabeac610}"
 WITH_ICECHUNK="${WITH_ICECHUNK:-true}"
 
 # a ref is a branch, a tag or a commit (the workflow passes commits, so that
@@ -17,6 +18,13 @@ fetch_ref() {
 }
 fetch_ref hypertidy/altarr "$ALTARR_REF" /tmp/altarr
 fetch_ref hypertidy/zaro "$ZARO_REF" /tmp/zaro
+# mori (shared memory ALTREP), pinned, with the two subset methods the
+# shared-memory chapter adds; one copy per build so no object file built
+# against one R's headers is reused for the other
+fetch_ref r-lib/mori "$MORI_REF" /tmp/mori
+git -C /tmp/mori apply /opt/r-variants/mori/mori-subset-methods.diff
+cp -r /tmp/mori /tmp/mori-baseline
+cp -r /tmp/mori /tmp/mori-variant
 
 if [ "$WITH_ICECHUNK" = "true" ]; then
   curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
@@ -32,6 +40,7 @@ for home in /opt/R/baseline /opt/R/variant; do
     if (!all(ok)) stop("not installed: ", paste(pk[!ok], collapse = ", "))'
   "$home/bin/R" CMD INSTALL --preclean --no-docs /tmp/altarr
   "$home/bin/R" CMD INSTALL --preclean --no-docs /tmp/zaro
+  "$home/bin/R" CMD INSTALL --preclean --no-docs "/tmp/mori-$(basename "$home")"
   if [ "$WITH_ICECHUNK" = "true" ]; then
     ICECHUNK_FEATURES=minimal NOT_CRAN=true "$home/bin/Rscript" -e '
       install.packages("tabularberg",
@@ -43,5 +52,5 @@ done
 /opt/R/baseline/bin/Rscript -e 'stopifnot(!altarr:::has_array_subset())'
 /opt/R/variant/bin/Rscript -e 'stopifnot(altarr:::has_array_subset())'
 
-rm -rf /tmp/altarr /tmp/zaro "$HOME/.cargo/registry" /tmp/Rtmp*
+rm -rf /tmp/altarr /tmp/zaro /tmp/mori /tmp/mori-baseline /tmp/mori-variant "$HOME/.cargo/registry" /tmp/Rtmp*
 echo "== packages installed"

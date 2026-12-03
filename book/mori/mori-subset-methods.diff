@@ -1,0 +1,189 @@
+diff --git a/src/altrep.c b/src/altrep.c
+index fca5aa4..1244a50 100644
+--- a/src/altrep.c
++++ b/src/altrep.c
+@@ -2397,6 +2397,170 @@ static SEXP mori_string_Unserialize(SEXP class_info, SEXP state) {
+   Rf_error("mori: invalid serialized state for a shared string vector");
+ }
+ 
++
++// Subsetting straight off the pages -------------------------------------------
++
++/* R's default x[i] (ExtractSubset) and x[i, j] (MatrixSubset/ArraySubset)
++   loops read an ALTREP vector one element at a time through *_ELT, which
++   costs an Elt dispatch per element even once the view has materialized.
++   These methods read the view's data pointer (shared pages, or data2 once
++   materialized) and copy contiguous runs with memcpy. */
++
++static inline const char *mori_vec_base(SEXP x, R_xlen_t *len) {
++  SEXP d2 = R_altrep_data2(x);
++  if (d2 != R_NilValue) {
++    *len = XLENGTH(d2);
++    return (const char *) DATAPTR_RO(d2);
++  }
++  mori_vec *v = (mori_vec *) R_ExternalPtrAddr(R_altrep_data1(x));
++  *len = v->length;
++  return (const char *) v->data;
++}
++
++static void mori_fill_na(int type, char *dst, R_xlen_t k) {
++  switch (type) {
++  case REALSXP: {
++    double *p = (double *) dst;
++    for (R_xlen_t i = 0; i < k; i++) p[i] = NA_REAL;
++    break;
++  }
++  case INTSXP:
++  case LGLSXP: {
++    int *p = (int *) dst;
++    for (R_xlen_t i = 0; i < k; i++) p[i] = NA_INTEGER;
++    break;
++  }
++  case CPLXSXP: {
++    Rcomplex *p = (Rcomplex *) dst;
++    for (R_xlen_t i = 0; i < k; i++) { p[i].r = NA_REAL; p[i].i = NA_REAL; }
++    break;
++  }
++  default: /* RAWSXP */
++    memset(dst, 0, (size_t) k);
++  }
++}
++
++/* x[indx]: indx is INTSXP or REALSXP of 1-based positions; NA, zero-free
++   but possibly out of range (which gives NA), as ExtractSubset expects. */
++static SEXP mori_vec_Extract_subset(SEXP x, SEXP indx, SEXP call) {
++  int itype = TYPEOF(indx);
++  if (itype != INTSXP && itype != REALSXP) return NULL;
++  const int type = TYPEOF(x);
++  const size_t esz = mori_sizeof_elt(type);
++  R_xlen_t nx;
++  const char *src = mori_vec_base(x, &nx);
++  if (src == NULL) return NULL;
++  const R_xlen_t n = XLENGTH(indx);
++  SEXP ans = PROTECT(Rf_allocVector(type, n));
++  char *dst = (char *) mori_data_ptr(ans);
++  const int *pi = itype == INTSXP ? INTEGER_RO(indx) : NULL;
++  const double *pd = itype == REALSXP ? REAL_RO(indx) : NULL;
++  R_xlen_t i = 0;
++  while (i < n) {
++    R_xlen_t ii;
++    if (pi) {
++      int v = pi[i];
++      ii = (v != NA_INTEGER && v > 0) ? (R_xlen_t) v - 1 : -1;
++    } else {
++      double d = pd[i];
++      ii = (R_FINITE(d) && d >= 1) ? (R_xlen_t) (d - 1) : -1;
++    }
++    if (ii < 0 || ii >= nx) {
++      mori_fill_na(type, dst + (size_t) i * esz, 1);
++      i++;
++      continue;
++    }
++    /* extend a run of consecutive in-range positions */
++    R_xlen_t run = 1;
++    if (pi) {
++      while (i + run < n && pi[i + run] == pi[i] + run &&
++             ii + run < nx) run++;
++    } else {
++      while (i + run < n && pd[i + run] == pd[i] + (double) run &&
++             ii + run < nx) run++;
++    }
++    memcpy(dst + (size_t) i * esz, src + (size_t) ii * esz,
++           (size_t) run * esz);
++    i += run;
++  }
++  UNPROTECT(1);
++  return ans;
++}
++
++#ifdef R_ALTREP_HAS_EXTRACT_ARRAY_SUBSET
++/* x[i, j, ...]: subs holds one INTSXP per dimension, 1-based, in range
++   or NA, already normalized by R. Copy column-major; when the first
++   subscript is one consecutive range (x[, j], x[a:b, j, k]) each output
++   column is a single memcpy. */
++static SEXP mori_vec_Extract_array_subset(SEXP x, SEXP subs, SEXP dim,
++                                          SEXP call) {
++  const int type = TYPEOF(x);
++  const size_t esz = mori_sizeof_elt(type);
++  R_xlen_t nx;
++  const char *src = mori_vec_base(x, &nx);
++  if (src == NULL) return NULL;
++  const int k = LENGTH(subs);
++  if (k > 32 || LENGTH(dim) != k) return NULL;
++  const int *pdim = INTEGER_RO(dim);
++  const int *ps[32];
++  R_xlen_t ns[32], stride[32], cnt[32];
++  R_xlen_t n = 1, st = 1;
++  for (int d = 0; d < k; d++) {
++    SEXP sd = VECTOR_ELT(subs, d);
++    if (TYPEOF(sd) != INTSXP) return NULL;
++    ps[d] = INTEGER_RO(sd);
++    ns[d] = XLENGTH(sd);
++    stride[d] = st;
++    st *= pdim[d];
++    n *= ns[d];
++    cnt[d] = 0;
++  }
++  SEXP ans = PROTECT(Rf_allocVector(type, n));
++  if (n == 0) { UNPROTECT(1); return ans; }
++  char *dst = (char *) mori_data_ptr(ans);
++
++  /* is the first subscript a single NA-free consecutive range? */
++  const int *p0 = ps[0];
++  const R_xlen_t n0 = ns[0];
++  int contig = p0[0] != NA_INTEGER;
++  for (R_xlen_t i = 1; contig && i < n0; i++)
++    if (p0[i] != p0[0] + i) contig = 0;
++
++  R_xlen_t out = 0;
++  for (;;) {
++    /* offset of the outer (dims 2..k) position, or -1 for NA */
++    R_xlen_t base = 0;
++    for (int d = 1; d < k; d++) {
++      int v = ps[d][cnt[d]];
++      if (v == NA_INTEGER) { base = -1; break; }
++      base += (R_xlen_t) (v - 1) * stride[d];
++    }
++    char *o = dst + (size_t) out * esz;
++    if (base < 0) {
++      mori_fill_na(type, o, n0);
++    } else if (contig) {
++      memcpy(o, src + (size_t) (base + p0[0] - 1) * esz, (size_t) n0 * esz);
++    } else {
++      for (R_xlen_t i = 0; i < n0; i++) {
++        int v = p0[i];
++        if (v == NA_INTEGER)
++          mori_fill_na(type, o + (size_t) i * esz, 1);
++        else
++          memcpy(o + (size_t) i * esz,
++                 src + (size_t) (base + v - 1) * esz, esz);
++      }
++    }
++    out += n0;
++    /* odometer over dims 2..k */
++    int d = 1;
++    while (d < k && ++cnt[d] == ns[d]) cnt[d++] = 0;
++    if (d >= k) break;
++  }
++  UNPROTECT(1);
++  return ans;
++}
++#endif
++
+ // ALTREP class registration ---------------------------------------------------
+ 
+ typedef R_altrep_class_t (*mori_make_class_fn)(const char *, const char *,
+@@ -2412,6 +2576,13 @@ static R_altrep_class_t mori_register_vec_class(mori_make_class_fn make,
+   R_set_altrep_Length_method(cls, mori_vec_Length);
+   R_set_altvec_Dataptr_method(cls, mori_vec_Dataptr);
+   R_set_altvec_Dataptr_or_null_method(cls, mori_vec_Dataptr_or_null);
++  if (getenv("MORI_NO_EXTRACT_SUBSET") == NULL)
++    R_set_altvec_Extract_subset_method(cls, mori_vec_Extract_subset);
++#ifdef R_ALTREP_HAS_EXTRACT_ARRAY_SUBSET
++  if (getenv("MORI_NO_EXTRACT_ARRAY_SUBSET") == NULL)
++    R_set_altvec_Extract_array_subset_method(cls,
++                                             mori_vec_Extract_array_subset);
++#endif
+   R_set_altrep_Serialized_state_method(cls, mori_vec_Serialized_state);
+   R_set_altrep_Unserialize_method(cls, mori_Unserialize);
+   return cls;
