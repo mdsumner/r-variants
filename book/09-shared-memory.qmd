@@ -148,9 +148,9 @@ computed arrays, which are the rest of this book and where the cost is
 round trips rather than nanoseconds. The method covers both, and a
 pointer-backed class can implement it in a few dozen lines.
 
-**It does not fix everything.** A random gather (`x[ridx]`) is faster
-with `Extract_subset` but stays about twice as slow from the shared
-pages as from private memory, even though both sides are now a plain
-loop over a pointer.
-That looks like a property of reading a shared mapping, not of R, and
-neither method is meant to address it.
+**It does not fix everything.** On some machines a random gather
+(`x[ridx]`) stays slower from the shared pages than from private memory
+even with `Extract_subset`, when both sides are a plain loop over a
+pointer: about twice as slow in one Linux container we tried, about the
+same on GitHub's runners. That is the memory system, not R, and neither
+method is meant to address it.

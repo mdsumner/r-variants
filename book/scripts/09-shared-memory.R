@@ -41,7 +41,7 @@ producer <- sprintf('
 plog <- paste0(names_file, ".log")
 system2(rscript, c("-e", shQuote(producer)), wait = FALSE,
         stdout = plog, stderr = plog)
-stop_producer <- function() file.create(paste0(names_file, ".done"))
+stop_producer <- function() invisible(file.create(paste0(names_file, ".done")))
 for (i in 1:1200) if (file.exists(ready)) break else Sys.sleep(0.1)
 if (!file.exists(ready)) {
   stop_producer()
