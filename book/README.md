@@ -11,7 +11,7 @@ patched R-devel in one container. Render it:
 
 ```sh
 # from the top of this repository
-docker run --rm -v "$PWD:/work" -w /work/book \
+docker run --rm --shm-size=1g -v "$PWD:/work" -w /work/book \
   ghcr.io/mdsumner/r-variants:book bash run.sh
 
 # on Setonix

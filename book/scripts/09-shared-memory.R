@@ -36,11 +36,18 @@ producer <- sprintf('
   # stop when told to, or when the driver has gone and taken its tempdir
   while (file.exists("%s") && !file.exists("%s")) Sys.sleep(0.2)',
   names_file, ready, names_file, paste0(names_file, ".done"))
+# the 160 MB matrix and the array need about 200 MB of /dev/shm (Docker's
+# default is 64 MB: run the container with --shm-size=1g)
+plog <- paste0(names_file, ".log")
 system2(rscript, c("-e", shQuote(producer)), wait = FALSE,
-        stdout = FALSE, stderr = FALSE)
+        stdout = plog, stderr = plog)
 stop_producer <- function() file.create(paste0(names_file, ".done"))
 for (i in 1:1200) if (file.exists(ready)) break else Sys.sleep(0.1)
-if (!file.exists(ready)) { stop_producer(); stop("the producer did not start") }
+if (!file.exists(ready)) {
+  stop_producer()
+  if (file.exists(plog)) cat(readLines(plog, warn = FALSE), sep = "\n")
+  stop("the producer did not start (is /dev/shm large enough?)")
+}
 
 cat(R.version.string, "\n")
 consumer <- file.path(here(), "09-shared-memory-consumer.R")

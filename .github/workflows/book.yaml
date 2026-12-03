@@ -87,7 +87,7 @@ jobs:
 
       - name: Render
         run: |
-          docker run --rm -v "$PWD:/work" -w /work/book -e BOOK_MODE "$IMAGE" bash run.sh "$BOOK_MODE"
+          docker run --rm --shm-size=1g -v "$PWD:/work" -w /work/book -e BOOK_MODE "$IMAGE" bash run.sh "$BOOK_MODE"
 
       - name: Results
         if: always()
